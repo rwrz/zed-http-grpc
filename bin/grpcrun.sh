@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # grpcrun: extract the gRPC request at $ROW in $FILE and run it via grpcurl.
 #
-# Usage: grpcrun.sh <file> <row> [--dry-run]
+# Usage: grpcrun.sh <file> <row> [worktree_root] [--dry-run]
 #
 # Block boundaries: lines starting with '###'.
 # Within a block:
@@ -10,16 +10,26 @@
 #   - the first 'GRPC <url>' line is the request line
 #   - subsequent non-blank lines until a blank are headers (Name: value)
 #   - everything after the blank line is the JSON body
+#
+# Proto resolution (when no `proto <` directive is present):
+#   1. Recursively find all .proto files under <worktree_root> (or under each
+#      colon-separated dir in $GRPCRUN_PROTO_DIRS if set), skipping
+#      node_modules, .git, dist, build, target, vendor, .next, .zed.
+#   2. Pass each found .proto to grpcurl via -proto.
+#   3. Pass the worktree_root as the PRIMARY -import-path so that imports
+#      written from-the-repo-root (the typical monorepo convention) resolve.
+#      Each proto's parent dir is also added as a secondary import path.
 set -euo pipefail
 
 if [[ $# -lt 2 ]]; then
-  echo "usage: $0 <file> <row> [--dry-run]" >&2
+  echo "usage: $0 <file> <row> [worktree_root] [--dry-run]" >&2
   exit 64
 fi
 
 file="$1"
 row="$2"
-dry_run="${3:-}"
+worktree="${3:-${ZED_WORKTREE_ROOT:-$(pwd)}}"
+dry_run="${4:-}"
 
 if [[ ! -f "$file" ]]; then
   echo "grpcrun: file not found: $file" >&2
@@ -141,43 +151,67 @@ fi
 args=()
 [[ "$scheme" == "grpc" ]] && args+=(-plaintext)
 
-# Proto auto-discovery: if no `proto <` directive in the block AND there's no
-# .httpyac.json marker either way, scan the worktree for .proto files and
-# pass them to grpcurl. Falls back silently if grpcurl can use reflection.
+# Proto auto-discovery: if no `proto <` directive in the block, scan the
+# search roots (GRPCRUN_PROTO_DIRS or worktree) for .proto files.
+# Falls back silently if grpcurl can use reflection.
 if [[ ${#proto_files[@]} -eq 0 ]]; then
-  worktree="${ZED_WORKTREE_ROOT:-$(pwd)}"
-  while IFS= read -r p; do
-    proto_files+=("$p")
-  done < <(find "$worktree" \
-    \( -name node_modules -o -name .git -o -name dist -o -name build -o -name target -o -name vendor -o -name .next -o -name .zed \) -prune \
-    -o -type f -name '*.proto' -print 2>/dev/null)
+  IFS=':' read -ra search_roots <<< "${GRPCRUN_PROTO_DIRS:-$worktree}"
+  for root in "${search_roots[@]}"; do
+    [[ -d "$root" ]] || continue
+    while IFS= read -r p; do
+      proto_files+=("$p")
+    done < <(find "$root" \
+      \( -name node_modules -o -name .git -o -name dist -o -name build -o -name target -o -name vendor -o -name .next -o -name .zed \) -prune \
+      -o -type f -name '*.proto' -print 2>/dev/null)
+  done
 fi
 
-# Add proto files + their parent dirs as import paths.
+# Build -import-path / -proto args.
 # (Avoiding `declare -A` because macOS ships bash 3.2.)
 seen_dirs=""
 import_args=()
 proto_args=()
-for p in "${proto_files[@]:-}"; do
-  [[ -z "$p" ]] && continue
-  if [[ "$p" != /* ]]; then
-    p="${ZED_WORKTREE_ROOT:-$(pwd)}/$p"
-  fi
-  [[ ! -f "$p" ]] && continue
-  d=$(dirname "$p")
+
+add_import_dir() {
+  local d="$1"
+  [[ -z "$d" || ! -d "$d" ]] && return
   if [[ "$seen_dirs" != *"|$d|"* ]]; then
     seen_dirs="${seen_dirs}|$d|"
     import_args+=(-import-path "$d")
   fi
+}
+
+# Primary import path: the worktree root. This handles the common monorepo
+# convention where protos `import "pkg/foo.proto"` relative to the repo root.
+add_import_dir "$worktree"
+# Plus any explicit search roots from GRPCRUN_PROTO_DIRS.
+if [[ -n "${GRPCRUN_PROTO_DIRS:-}" ]]; then
+  IFS=':' read -ra extra_roots <<< "$GRPCRUN_PROTO_DIRS"
+  for r in "${extra_roots[@]}"; do add_import_dir "$r"; done
+fi
+
+# Then the parent dir of each .proto file as fallback (handles "imports
+# relative to the proto's own directory" cases too).
+for p in "${proto_files[@]:-}"; do
+  [[ -z "$p" ]] && continue
+  if [[ "$p" != /* ]]; then
+    p="$worktree/$p"
+  fi
+  [[ ! -f "$p" ]] && continue
+  add_import_dir "$(dirname "$p")"
   proto_args+=(-proto "$p")
 done
+
 [[ ${#import_args[@]} -gt 0 ]] && args+=("${import_args[@]}")
 [[ ${#proto_args[@]} -gt 0 ]] && args+=("${proto_args[@]}")
 
 # Headers → -H "Name: value"
-for h in "${headers[@]}"; do
-  args+=(-H "$h")
-done
+# (bash 3.2 + set -u trips on empty `${arr[@]}` — guard with length check)
+if [[ ${#headers[@]} -gt 0 ]]; then
+  for h in "${headers[@]}"; do
+    args+=(-H "$h")
+  done
+fi
 
 # Body
 [[ -z "$body" ]] && body="{}"
@@ -195,7 +229,9 @@ fi
 
 # Pretty-print the request first, like httpyac does
 echo "GRPC ${url}"
-for h in "${headers[@]}"; do echo "$h"; done
+if [[ ${#headers[@]} -gt 0 ]]; then
+  for h in "${headers[@]}"; do echo "$h"; done
+fi
 echo
 echo "${body%$'\n'}"
 echo
