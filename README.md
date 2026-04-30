@@ -29,34 +29,50 @@ grammar does not.
 
 ## Running requests
 
-Requests are executed by [**httpyac**](https://httpyac.github.io/), a CLI
-that speaks the JetBrains `.http` format including gRPC.
+The extension dispatches requests to the right runner based on the request
+method, via two runnable tags:
 
-**You don't need to install anything globally** — the shipped tasks invoke
-`npx --yes httpyac`, which downloads httpyac on first run (~10s) and caches it.
+| Method | Runner | Tag |
+|---|---|---|
+| `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`, `TRACE`, `CONNECT`, `LIST`, `GRAPHQL`, `WEBSOCKET` | [`httpyac`](https://httpyac.github.io/) (via `npx`) | `http-request` |
+| `GRPC` | [`grpcurl`](https://github.com/fullstorydev/grpcurl) | `grpc-request` |
 
-If you'd rather skip the npx overhead:
+Click the gutter "Run" button on any request — the right tool is invoked
+automatically.
+
+### Why two runners?
+
+Because httpyac's gRPC support has rough edges (it doesn't recognize
+`grpcs://` and produces opaque errors when proto files are missing), we use
+the gRPC-native [`grpcurl`](https://github.com/fullstorydev/grpcurl) for
+gRPC requests. httpyac remains the runner for everything else where it
+shines (rich variable interpolation, HTTP, GraphQL, response handlers).
+
+### Installing the runners
+
+**httpyac** — nothing to do. The shipped tasks invoke `npx --yes httpyac`,
+which downloads httpyac on first run and caches it. If you'd rather skip
+the npx overhead: `npm install -g httpyac`.
+
+**grpcurl** — one of:
 
 ```bash
-npm install -g httpyac
+brew install grpcurl                                            # macOS
+go install github.com/fullstorydev/grpcurl/cmd/grpcurl@latest   # any OS with Go
 ```
 
-…then either edit `~/.config/zed/tasks.json` to swap `npx --yes httpyac` for
-plain `httpyac`, or just leave it — npx will use your global install when
-available.
+If grpcurl isn't on your `PATH`, the task prints install instructions and
+exits.
 
 ### gRPC specifics
 
-httpyac needs to know your gRPC service schema. Three options, in order of
+grpcurl needs to know your gRPC service schema. Three ways, in order of
 preference:
 
-**Option A — auto-discovery via `httpyac.config.js`** (recommended for projects
-with local `.proto` files): from a `.http` file in your project, run the
-**`HTTP — install gRPC proto auto-discovery (httpyac.config.js)`** task. It
-drops a config file in your project root that recursively finds every
-`.proto` file under your project (skipping `node_modules`/`.git`/`dist`/etc.)
-and registers them with httpyac on every gRPC request. After that, you can
-just write:
+**Option A — auto-discovery (default)**: the gRPC task automatically scans
+your worktree for `.proto` files (skipping `node_modules`, `.git`, `dist`,
+`build`, `target`, `vendor`, `.next`, `.zed`) and passes them to grpcurl
+with the right `-proto` and `-import-path` flags. Just write:
 
 ```http
 GRPC grpcs://staging.example.com/session.SessionService/CreateSession
@@ -64,20 +80,15 @@ GRPC grpcs://staging.example.com/session.SessionService/CreateSession
 { "session_id": "abc" }
 ```
 
-…and it Just Works. The same config file also handles two httpyac quirks
-transparently:
+…and it Just Works, as long as your `.proto` files live somewhere under
+the project root. Symlink them in if your protos are in a sibling backend
+repo:
 
-- **TLS**: httpyac's underlying `grpc-js` library doesn't recognize `grpcs://`
-  and would fail with `Failed to parse DNS address dns:grpcs:`. The config
-  detects `grpcs://`, rewrites the URL to `grpc://`, and injects the
-  `channelcredentials: ssl` header.
-- **Empty `.proto` discovery**: if your project has no `.proto` files, the
-  hook is a no-op — server reflection (option B) still works.
+```bash
+ln -s /path/to/backend/protos ./protos
+```
 
-To override or scope the search: set `HTTPYAC_PROTO_DIRS=./protos` (or any
-colon-separated list) before running, or edit the config file.
-
-**Option B — server reflection** (easiest if the server has it enabled):
+**Option B — server reflection** (if the server supports it):
 
 ```http
 GRPC grpc://localhost:50051/helloworld.Greeter/SayHello
@@ -85,11 +96,10 @@ GRPC grpc://localhost:50051/helloworld.Greeter/SayHello
 { "name": "world" }
 ```
 
-httpyac queries the server's reflection API for the schema. Many local dev
-servers enable this; staging/prod often disable it.
+If no `.proto` files are found and the server has reflection, grpcurl uses
+that automatically.
 
-**Option C — explicit `proto <` directive** (works alongside A or B; takes
-precedence over A within a single file):
+**Option C — explicit `proto <` directive** (overrides auto-discovery):
 
 ```http
 proto < ./protos/session.proto
@@ -98,31 +108,24 @@ GRPC grpc://localhost:8052/session.SessionService/CreateSession
 { "session_id": "abc" }
 ```
 
-### gRPC TLS without auto-discovery
+Any header in the block is forwarded as gRPC **metadata**.
 
-If you're not using `httpyac.config.js`, you have to enable TLS manually
-because httpyac doesn't infer it from `grpcs://`. Either:
+### TLS
 
-```http
-GRPC grpc://staging.example.com/Foo/Bar
-channelcredentials: ssl
+`grpcs://` → TLS, default port `:443`. `grpc://` → plaintext (`-plaintext`),
+default port `:80`. You can override the port with the usual `host:port`
+syntax in the URL.
 
-{}
-```
+### httpyac with gRPC (legacy / opt-in)
 
-…or with a request hook script:
-
-```http
-{{@request
-const grpc = require('@grpc/grpc-js');
-request.channelCredentials = grpc.ChannelCredentials.createSsl();
-}}
-GRPC grpc://staging.example.com/Foo/Bar
-{}
-```
-
-To send gRPC **metadata** (gRPC's equivalent of HTTP headers), write normal
-headers — httpyac forwards them as metadata.
+The `HTTP — install gRPC proto auto-discovery (httpyac.config.js)` task is
+still available if you want httpyac to handle gRPC for some reason (e.g.,
+to use httpyac's request scripting on gRPC requests). It drops a
+`httpyac.config.js` and `.httpyac.json` sentinel into your project root.
+The config patches httpyac's two gRPC bugs (no `grpcs://` detection, no
+proto auto-load). With it installed, gRPC requests routed through httpyac
+behave like the grpcurl path. By default, gRPC requests use grpcurl —
+this is opt-in.
 
 ## Project-level overrides
 

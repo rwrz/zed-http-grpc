@@ -82,28 +82,71 @@ If we later want to bundle a runner binary (e.g. a single-binary gRPC client)
 that would warrant adding Rust + `zed_extension_api`, modeled after how
 `zed-extensions/dprint` downloads the `dprint` binary on first use.
 
-## How requests get executed
+## How requests get executed — two runners, dispatched by method
 
-We ship default tasks in `tasks.json` keyed by tree-sitter `tag`s set in
-`runnables.scm`:
+`runnables.scm` emits **two** different tags based on the request method:
 
 ```
-runnables.scm:    (#set! tag http-request)
-tasks.json:       { "tags": ["http-request"], "command": "npx", "args": [...] }
+HTTP/GraphQL/WebSocket methods  →  tag http-request   →  httpyac
+GRPC                            →  tag grpc-request   →  grpcurl
 ```
 
-The runner is **`npx --yes httpyac`** so users don't need a global install:
+`tasks.json` then binds each tag to its runner. The gutter "Run" button picks
+the correct one automatically based on what method is on that line.
 
-- If the user has Node.js (very common), `npx` downloads httpyac on first run
-  and caches it. Zero config.
-- Users can `npm i -g httpyac` to skip the npx overhead — that's documented in
-  the README but not required.
-- httpyac speaks gRPC natively (`GRPC` request lines, server reflection, or
-  `# @grpc.proto.file ./foo.proto`).
+### Why split?
 
-We do NOT auto-install httpyac via the extension because Zed's extension API
-has no post-install hook for non-LSP extensions, and httpyac isn't a single
-binary we could `download_file` ourselves.
+httpyac is excellent for HTTP/GraphQL/WebSocket but has known gRPC issues:
+
+1. Doesn't recognize `grpcs://` — emits `Failed to parse DNS address dns:grpcs:`.
+2. Doesn't auto-discover `.proto` files; opaque "Missing Protodefinitions"
+   errors when the server has no reflection.
+3. Internally uses `@grpc/grpc-js` which is more painful for runtime gRPC than
+   the Go `grpcurl` toolchain.
+
+We patched (1) and (2) via a `templates/httpyac.config.js` that ships as an
+opt-in install task, but routing gRPC through grpcurl by default is simpler
+and more reliable.
+
+### grpcurl path
+
+The gRPC task embeds a small Bash extraction script (`bin/grpcrun.sh`)
+inline in the task command via a `bash -s -- "$1" "$2" <<'EOF' ... EOF`
+heredoc. The script:
+
+1. Reads the `.http` file at `$ZED_FILE`.
+2. Extracts the request block bracketing `$ZED_ROW` (between `###` markers).
+3. Parses `proto <`, `GRPC <url>`, headers, and JSON body.
+4. Auto-discovers `.proto` files under `$ZED_WORKTREE_ROOT` (skipping
+   `node_modules`, `.git`, etc.) when no explicit `proto <` is given.
+5. Maps `grpcs://` → TLS (default), `grpc://` → `-plaintext`. Default ports
+   `:443` and `:80` respectively.
+6. Builds a `grpcurl` command and `exec`s it.
+
+The script is also kept in `bin/grpcrun.sh` for readability/version control;
+`tasks.json` is regenerated from it via the merge node script in commit
+history (search for "embed grpcrun.sh into tasks.json").
+
+### httpyac path
+
+`npx --yes httpyac` — no global install needed. First run downloads httpyac
+and caches it. Power users can `npm i -g httpyac` to skip the npx overhead.
+
+### Why no `$ZED_EXTENSION_DIR`?
+
+Zed exposes no variable for the extension's installed path, so we can't
+just `cp` shipped templates from a known location. Both the
+`httpyac.config.js` install task and the grpcurl task work around this by
+**embedding** their content inline in the task command. Updates to either
+require regenerating `tasks.json` from the source files in `bin/` and
+`templates/`.
+
+### Variable substitution gotcha
+
+Zed's task variable substitution is greedy: `$ZED_WORKTREE_ROOT/foo` is
+parsed as one variable name (and substitutes empty when not found), while
+`${ZED_WORKTREE_ROOT}/foo` works correctly. Always use curly braces when
+concatenating.
 
 ## Reference reading
 
