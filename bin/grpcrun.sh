@@ -272,13 +272,77 @@ if [[ "$dry_run" == "--dry-run" ]]; then
   exit 0
 fi
 
-# Pretty-print the request first, like httpyac does
-echo "GRPC ${url}"
+# --- Colorful output ---------------------------------------------------------
+# Disable colors if stdout isn't a tty or the NO_COLOR env var is set
+# (https://no-color.org/). Disable JSON pretty-printing via JQ_DISABLE=1.
+if [[ ! -t 1 ]] || [[ -n "${NO_COLOR:-}" ]]; then
+  C_RESET="" C_BOLD="" C_DIM="" C_CYAN="" C_GREEN="" C_RED="" C_YELLOW="" C_MAGENTA=""
+else
+  C_RESET=$'\e[0m'
+  C_BOLD=$'\e[1m'
+  C_DIM=$'\e[2m'
+  C_CYAN=$'\e[36m'
+  C_GREEN=$'\e[32m'
+  C_RED=$'\e[31m'
+  C_YELLOW=$'\e[33m'
+  C_MAGENTA=$'\e[35m'
+fi
+
+have_jq=0
+if [[ -z "${JQ_DISABLE:-}" ]] && command -v jq >/dev/null 2>&1; then
+  have_jq=1
+fi
+
+print_json_or_raw() {
+  # If the input parses as JSON and jq is available, colorize it.
+  # Otherwise print as-is (preserving ANSI from the source if any).
+  local input="$1"
+  if [[ $have_jq -eq 1 ]] && printf '%s' "$input" | jq empty >/dev/null 2>&1; then
+    if [[ -n "$C_RESET" ]]; then
+      printf '%s' "$input" | jq -C .
+    else
+      printf '%s' "$input" | jq .
+    fi
+  else
+    printf '%s\n' "${input%$'\n'}"
+  fi
+}
+
+# Request line: bold cyan method, yellow URL.
+printf '%s▶ %sGRPC%s %s%s%s\n' "$C_BOLD" "$C_CYAN" "$C_RESET$C_BOLD" "$C_YELLOW" "$url" "$C_RESET"
+
+# Headers: dim, name in magenta.
 if [[ ${#headers[@]} -gt 0 ]]; then
-  for h in "${headers[@]}"; do echo "$h"; done
+  for h in "${headers[@]}"; do
+    name="${h%%:*}"
+    value="${h#*:}"
+    printf '  %s%s%s:%s%s\n' "$C_MAGENTA" "$name" "$C_RESET$C_DIM" "$value" "$C_RESET"
+  done
 fi
 echo
-echo "${body%$'\n'}"
+
+# Request body (pretty + colored if JSON).
+if [[ -n "${body//[[:space:]]/}" ]]; then
+  printf '%s──── request ────%s\n' "$C_DIM" "$C_RESET"
+  print_json_or_raw "$body"
+  echo
+fi
+
+# Run grpcurl. Capture so we can colorize JSON / decorate exit status.
+# `if` form so `set -e` doesn't kill us when grpcurl exits non-zero.
+printf '%s──── response ────%s\n' "$C_DIM" "$C_RESET"
+if output=$(grpcurl "${args[@]}" 2>&1); then
+  ec=0
+else
+  ec=$?
+fi
+
+print_json_or_raw "$output"
 echo
-echo "─── grpcurl ───"
-exec grpcurl "${args[@]}"
+
+if [[ $ec -eq 0 ]]; then
+  printf '%s✓ ok%s\n' "$C_GREEN$C_BOLD" "$C_RESET"
+else
+  printf '%s✗ failed (exit %d)%s\n' "$C_RED$C_BOLD" "$ec" "$C_RESET"
+fi
+exit $ec
