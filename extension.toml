@@ -8,4 +8,4 @@ repository = "https://github.com/rwrz/zed-http-grpc"
 
 [grammars.http]
 repository = "file:///Users/rwrz/projects/http-request-zed/tree-sitter-http-grpc"
-commit = "a94718938f7a7b95eb7e5e9cf3dcaeaba3481632"
+commit = "d7621e501bb361f43881ce57f0693897ff9c0a00"

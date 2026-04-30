@@ -47,34 +47,82 @@ available.
 
 ### gRPC specifics
 
-httpyac needs to know your gRPC service schema. Two options:
+httpyac needs to know your gRPC service schema. Three options, in order of
+preference:
 
-**Option A — server reflection** (easiest if your server supports it):
+**Option A — auto-discovery via `httpyac.config.js`** (recommended for projects
+with local `.proto` files): from a `.http` file in your project, run the
+**`HTTP — install gRPC proto auto-discovery (httpyac.config.js)`** task. It
+drops a config file in your project root that recursively finds every
+`.proto` file under your project (skipping `node_modules`/`.git`/`dist`/etc.)
+and registers them with httpyac on every gRPC request. After that, you can
+just write:
+
+```http
+GRPC grpcs://staging.example.com/session.SessionService/CreateSession
+
+{ "session_id": "abc" }
+```
+
+…and it Just Works. The same config file also handles two httpyac quirks
+transparently:
+
+- **TLS**: httpyac's underlying `grpc-js` library doesn't recognize `grpcs://`
+  and would fail with `Failed to parse DNS address dns:grpcs:`. The config
+  detects `grpcs://`, rewrites the URL to `grpc://`, and injects the
+  `channelcredentials: ssl` header.
+- **Empty `.proto` discovery**: if your project has no `.proto` files, the
+  hook is a no-op — server reflection (option B) still works.
+
+To override or scope the search: set `HTTPYAC_PROTO_DIRS=./protos` (or any
+colon-separated list) before running, or edit the config file.
+
+**Option B — server reflection** (easiest if the server has it enabled):
 
 ```http
 GRPC grpc://localhost:50051/helloworld.Greeter/SayHello
 
-{
-  "name": "world"
-}
+{ "name": "world" }
 ```
 
-httpyac will query the server's reflection API and serialize the JSON body
-into the right protobuf message.
+httpyac queries the server's reflection API for the schema. Many local dev
+servers enable this; staging/prod often disable it.
 
-**Option B — explicit `.proto` file** (works without reflection):
+**Option C — explicit `proto <` directive** (works alongside A or B; takes
+precedence over A within a single file):
 
 ```http
-# @grpc.proto.file ./protos/session.proto
-GRPC grpc://localhost:8052/session.SessionService/CreateSession
+proto < ./protos/session.proto
 
-{
-  "session_id": "abc"
-}
+GRPC grpc://localhost:8052/session.SessionService/CreateSession
+{ "session_id": "abc" }
 ```
 
-For TLS use `grpcs://`. To send metadata (gRPC's headers) just write them as
-HTTP headers — httpyac forwards them as gRPC metadata.
+### gRPC TLS without auto-discovery
+
+If you're not using `httpyac.config.js`, you have to enable TLS manually
+because httpyac doesn't infer it from `grpcs://`. Either:
+
+```http
+GRPC grpc://staging.example.com/Foo/Bar
+channelcredentials: ssl
+
+{}
+```
+
+…or with a request hook script:
+
+```http
+{{@request
+const grpc = require('@grpc/grpc-js');
+request.channelCredentials = grpc.ChannelCredentials.createSsl();
+}}
+GRPC grpc://staging.example.com/Foo/Bar
+{}
+```
+
+To send gRPC **metadata** (gRPC's equivalent of HTTP headers), write normal
+headers — httpyac forwards them as metadata.
 
 ## Project-level overrides
 

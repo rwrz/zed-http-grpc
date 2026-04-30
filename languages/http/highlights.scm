@@ -39,6 +39,12 @@
 ; External-file body reference: < ./body.json
 (external_body) @string.special.path
 
+; httpyac proto directive: proto < ./foo.proto
+(proto_directive
+  "proto" @keyword
+  "<" @operator
+  file_path: (path) @string.special.path)
+
 ; Query params
 (query_param key: (key) @property)
 (query_param value: (value) @string)

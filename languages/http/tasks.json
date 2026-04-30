@@ -23,5 +23,15 @@
     "reveal": "always",
     "use_new_terminal": false,
     "allow_concurrent_runs": true
+  },
+  {
+    "label": "HTTP — install gRPC proto auto-discovery (httpyac.config.js)",
+    "command": "sh",
+    "args": [
+      "-c",
+      "if [ -f \"$ZED_WORKTREE_ROOT/httpyac.config.js\" ]; then echo 'httpyac.config.js already exists in project root — refusing to overwrite.'; exit 1; fi; cp \"$ZED_EXTENSION_DIR/templates/httpyac.config.js\" \"$ZED_WORKTREE_ROOT/httpyac.config.js\" && echo 'Installed httpyac.config.js — gRPC proto files in this project will now auto-load.'"
+    ],
+    "reveal": "always",
+    "use_new_terminal": false
   }
 ]
