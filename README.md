@@ -69,49 +69,47 @@ that breaks scripts shipped any other way).
 
 ### gRPC specifics
 
-grpcurl needs to know your gRPC service schema. Three ways, in order of
-preference:
+The runner extracts the **service name** from the request URL and passes
+**only the proto file that declares that service** to grpcurl. grpcurl
+resolves transitive imports via `-import-path`. This means an unrelated
+proto with broken imports won't poison your call.
 
-**Option A — auto-discovery (default)**: the gRPC task automatically scans
-your worktree for `.proto` files (skipping `node_modules`, `.git`, `dist`,
-`build`, `target`, `vendor`, `.next`, `.zed`) and passes them to grpcurl
-with the right `-proto` and `-import-path` flags. Just write:
+Three ways to point grpcurl at the right schema, in order of precedence:
+
+**Option A — explicit `proto <` directive** (most precise; bypasses
+auto-discovery):
 
 ```http
-GRPC grpcs://staging.example.com/session.SessionService/CreateSession
+proto < ./protos/mission.proto
 
-{ "session_id": "abc" }
+GRPC grpc://localhost:8052/mission.MissionService/GetOrCreateTodayMission
+{ "timezone": "UTC" }
 ```
 
-…and it Just Works, as long as your `.proto` files live somewhere under
-the project root. Symlink them in if your protos are in a sibling backend
-repo:
+**Option B — auto-discovery** (default, no config): the runner searches
+these locations for a `.proto` file declaring `service <ServiceName>`:
+
+- `<worktree>/{protos,proto,api/protos,api/proto,schemas}`
+- `<worktree>/../{protos,protos/src,proto,proto/src,api/proto,api/protos}`
+- `<worktree>` itself (recursively, skipping `node_modules`/`.git`/`dist`/etc.)
+
+The first location with a match wins. So if your protos live in a sibling
+repo at `../protos/src` (a common monorepo split), it Just Works.
+
+**Option C — explicit search dirs via env var**: override Option B by
+setting `GRPCRUN_PROTO_DIRS` (colon-separated). Add to your `~/.zshrc`:
 
 ```bash
-ln -s /path/to/backend/protos ./protos
+export GRPCRUN_PROTO_DIRS=/Users/me/protos/src:/Users/me/other-repo/api
 ```
 
-**Option B — server reflection** (if the server supports it):
+…and restart Zed so it inherits the var.
 
-```http
-GRPC grpc://localhost:50051/helloworld.Greeter/SayHello
+**Option D — server reflection**: if no proto found and the server has
+reflection enabled, grpcurl uses that automatically. Localhost dev servers
+usually do; staging/prod usually don't.
 
-{ "name": "world" }
-```
-
-If no `.proto` files are found and the server has reflection, grpcurl uses
-that automatically.
-
-**Option C — explicit `proto <` directive** (overrides auto-discovery):
-
-```http
-proto < ./protos/session.proto
-
-GRPC grpc://localhost:8052/session.SessionService/CreateSession
-{ "session_id": "abc" }
-```
-
-Any header in the block is forwarded as gRPC **metadata**.
+Any header in the request block is forwarded as gRPC **metadata**.
 
 ### TLS
 

@@ -151,19 +151,69 @@ fi
 args=()
 [[ "$scheme" == "grpc" ]] && args+=(-plaintext)
 
-# Proto auto-discovery: if no `proto <` directive in the block, scan the
-# search roots (GRPCRUN_PROTO_DIRS or worktree) for .proto files.
-# Falls back silently if grpcurl can use reflection.
-if [[ ${#proto_files[@]} -eq 0 ]]; then
-  IFS=':' read -ra search_roots <<< "${GRPCRUN_PROTO_DIRS:-$worktree}"
-  for root in "${search_roots[@]}"; do
-    [[ -d "$root" ]] || continue
-    while IFS= read -r p; do
-      proto_files+=("$p")
-    done < <(find "$root" \
-      \( -name node_modules -o -name .git -o -name dist -o -name build -o -name target -o -name vendor -o -name .next -o -name .zed \) -prune \
-      -o -type f -name '*.proto' -print 2>/dev/null)
+# Determine search roots — directories that may contain .proto files.
+# Either explicit (GRPCRUN_PROTO_DIRS env var) or auto-detected.
+search_roots=()
+
+canonical() {
+  # Resolve to absolute, real path. Returns empty if dir doesn't exist.
+  ( cd "$1" 2>/dev/null && pwd -P ) || echo ""
+}
+
+add_search_root() {
+  local p
+  p=$(canonical "$1")
+  [[ -z "$p" ]] && return
+  if [[ "${search_roots_seen:-}" != *"|$p|"* ]]; then
+    search_roots_seen="${search_roots_seen:-}|$p|"
+    search_roots+=("$p")
+  fi
+}
+
+if [[ -n "${GRPCRUN_PROTO_DIRS:-}" ]]; then
+  IFS=':' read -ra envroots <<< "$GRPCRUN_PROTO_DIRS"
+  for r in "${envroots[@]}"; do add_search_root "$r"; done
+else
+  # Auto-detect common layouts. Most monorepos / sibling-repo conventions
+  # live under one of these.
+  for p in \
+    "$worktree" \
+    "$worktree/protos" \
+    "$worktree/proto" \
+    "$worktree/api/protos" \
+    "$worktree/api/proto" \
+    "$worktree/schemas" \
+    "$worktree/../protos" \
+    "$worktree/../protos/src" \
+    "$worktree/../proto" \
+    "$worktree/../proto/src" \
+    "$worktree/../api/proto" \
+    "$worktree/../api/protos" \
+  ; do
+    add_search_root "$p"
   done
+fi
+
+# If the .http block had `proto <` directives, those win — explicit > implicit.
+# Otherwise extract the service name from the URL and find the .proto that
+# declares it. This is the key fix: pass ONLY the relevant proto, not every
+# .proto in the worktree (which caused unrelated imports to break the call).
+if [[ ${#proto_files[@]} -eq 0 ]]; then
+  # method_path is like "pkg.SubPkg.ServiceName/MethodName" or "ServiceName/MethodName"
+  service_path="${method_path%%/*}"      # strip "/MethodName"
+  service_name="${service_path##*.}"     # last component → bare service name
+  if [[ -n "$service_name" ]]; then
+    pattern="^[[:space:]]*service[[:space:]]+${service_name}[[:space:]]*\{?"
+    for root in "${search_roots[@]}"; do
+      while IFS= read -r p; do
+        proto_files+=("$p")
+      done < <(find "$root" \
+        \( -name node_modules -o -name .git -o -name dist -o -name build -o -name target -o -name vendor -o -name .next -o -name .zed \) -prune \
+        -o -type f -name '*.proto' -exec grep -lE "$pattern" {} + 2>/dev/null)
+      # If we found something in this root, stop looking further (closest match wins).
+      [[ ${#proto_files[@]} -gt 0 ]] && break
+    done
+  fi
 fi
 
 # Build -import-path / -proto args.
@@ -181,17 +231,12 @@ add_import_dir() {
   fi
 }
 
-# Primary import path: the worktree root. This handles the common monorepo
-# convention where protos `import "pkg/foo.proto"` relative to the repo root.
-add_import_dir "$worktree"
-# Plus any explicit search roots from GRPCRUN_PROTO_DIRS.
-if [[ -n "${GRPCRUN_PROTO_DIRS:-}" ]]; then
-  IFS=':' read -ra extra_roots <<< "$GRPCRUN_PROTO_DIRS"
-  for r in "${extra_roots[@]}"; do add_import_dir "$r"; done
-fi
+# All search roots become import paths, in order. This handles the common
+# monorepo convention where protos `import "pkg/foo.proto"` relative to a
+# proto root.
+for r in "${search_roots[@]}"; do add_import_dir "$r"; done
 
-# Then the parent dir of each .proto file as fallback (handles "imports
-# relative to the proto's own directory" cases too).
+# Then each found proto's parent dir as fallback.
 for p in "${proto_files[@]:-}"; do
   [[ -z "$p" ]] && continue
   if [[ "$p" != /* ]]; then
