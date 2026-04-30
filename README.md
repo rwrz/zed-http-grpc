@@ -54,15 +54,21 @@ shines (rich variable interpolation, HTTP, GraphQL, response handlers).
 which downloads httpyac on first run and caches it. If you'd rather skip
 the npx overhead: `npm install -g httpyac`.
 
-**grpcurl** — one of:
+**grpcurl** — install once on your machine:
 
 ```bash
 brew install grpcurl                                            # macOS
 go install github.com/fullstorydev/grpcurl/cmd/grpcurl@latest   # any OS with Go
 ```
 
-If grpcurl isn't on your `PATH`, the task prints install instructions and
-exits.
+**Then run the gRPC runner installer** (one-time, per machine):
+
+`Cmd-Shift-P` → `task: spawn` → **`gRPC — install runner (one-time setup)`**
+
+This writes `~/.cache/zed-http-grpc/grpcrun.sh` — the small bash script that
+extracts gRPC requests from `.http` files and shells out to grpcurl. After
+this, the gutter "Run" button on `GRPC` lines just works. (Re-running the
+installer is safe — it overwrites the cache and is how you pick up updates.)
 
 ### gRPC specifics
 
