@@ -1,0 +1,27 @@
+[
+  {
+    "label": "HTTP — run request at cursor",
+    "command": "npx",
+    "args": ["--yes", "httpyac", "send", "--line", "$ZED_ROW", "$ZED_FILE"],
+    "tags": ["http-request"],
+    "reveal": "always",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": true
+  },
+  {
+    "label": "HTTP — run all requests in file",
+    "command": "npx",
+    "args": ["--yes", "httpyac", "send", "$ZED_FILE"],
+    "reveal": "always",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": true
+  },
+  {
+    "label": "HTTP — run request at cursor (verbose)",
+    "command": "npx",
+    "args": ["--yes", "httpyac", "send", "--line", "$ZED_ROW", "--all", "--output", "exchange", "$ZED_FILE"],
+    "reveal": "always",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": true
+  }
+]

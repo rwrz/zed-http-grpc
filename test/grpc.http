@@ -1,0 +1,41 @@
+### Smoke test — plain HTTP
+GET https://httpbin.org/get
+Accept: application/json
+
+### Smoke test — empty body POST
+POST https://httpbin.org/post
+Content-Type: application/json
+
+{}
+
+### Smoke test — JSON body
+POST https://httpbin.org/post
+Content-Type: application/json
+
+{
+  "hello": "world",
+  "n": 42
+}
+
+### Smoke test — gRPC plaintext (requires server with reflection)
+GRPC grpc://localhost:50051/helloworld.Greeter/SayHello
+Authorization: Bearer dev-token
+
+{
+  "name": "world"
+}
+
+### Smoke test — gRPC TLS (real-world style header soup)
+GRPC grpcs://grpc-staging.example.com/session.SessionService/GetSessionUserLimit
+Authorization: Bearer abc-def-123-user-XYZ
+x-experiments: "feature_v1=ACTIVE"
+x-app-name: TestApp
+x-app-version: 1.0.0
+
+{}
+
+### Smoke test — variable interpolation
+@base = https://api.example.com
+
+GET {{base}}/users/123
+Accept: application/json
