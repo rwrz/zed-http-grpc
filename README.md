@@ -61,14 +61,11 @@ brew install grpcurl                                            # macOS
 go install github.com/fullstorydev/grpcurl/cmd/grpcurl@latest   # any OS with Go
 ```
 
-**Then run the gRPC runner installer** (one-time, per machine):
-
-`Cmd-Shift-P` → `task: spawn` → **`gRPC — install runner (one-time setup)`**
-
-This writes `~/.cache/zed-http-grpc/grpcrun.sh` — the small bash script that
-extracts gRPC requests from `.http` files and shells out to grpcurl. After
-this, the gutter "Run" button on `GRPC` lines just works. (Re-running the
-installer is safe — it overwrites the cache and is how you pick up updates.)
+That's it. The gRPC task carries its own runner script base64-embedded in
+the task definition (we can't ship a separate file — Zed gives extensions
+no way to expose their install path to tasks, and Zed's task shell
+wrapping has [a bug](https://github.com/zed-industries/zed/issues/53046)
+that breaks scripts shipped any other way).
 
 ### gRPC specifics
 

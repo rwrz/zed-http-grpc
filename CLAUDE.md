@@ -148,6 +148,60 @@ parsed as one variable name (and substitutes empty when not found), while
 `${ZED_WORKTREE_ROOT}/foo` works correctly. Always use curly braces when
 concatenating.
 
+### The big shell-wrap bug (zed#53046)
+
+This one cost a long debug session. **Do not undo this fix without reading.**
+
+When Zed runs a task in the terminal panel, it goes through
+`ShellBuilder::build_no_quote`
+([crates/util/src/shell_builder.rs:135–177](https://github.com/zed-industries/zed/blob/main/crates/util/src/shell_builder.rs#L135-L177)),
+which **concatenates `command` + `args` with spaces and zero shell quoting**,
+then hands the whole string to `zsh -i -c '<that string>'`. The function's
+own doc-comment says: *"This should not exist, but our task infra is broken
+beyond repair right now."* See open issue
+[zed#53046](https://github.com/zed-industries/zed/issues/53046).
+
+What that means for us:
+
+- Any literal `$VAR` in `args[1]` is expanded by zsh before bash sees it.
+  `$HOME`, `$1`, `$#`, `${BASH_REMATCH[1]}`, `$(dirname "$S")` — all expanded
+  by the wrong shell at the wrong time. Unset → empty string. So `cat > "$S"`
+  becomes `cat > ""` → "no such file or directory:".
+- Newlines in `args[1]` survive but the multi-statement script gets parsed
+  by zsh first, so its `$VAR` references break.
+- Heredocs (`<<'EOF' ... EOF`) survive zsh parsing, but the heredoc body's
+  `$VAR` references are still expanded by zsh BEFORE the heredoc is written
+  to disk — so the file ends up corrupted.
+
+**The fix we use** in `tasks.json`:
+
+1. Take the entire script body and **base64-encode it** as a single line
+   (no newlines, no `$`, no quotes — just `[A-Za-z0-9+/=]`).
+2. Wrap the WHOLE invocation pipeline in **outer single quotes**:
+
+   ```
+   'echo <BASE64> | base64 --decode | bash -s -- "$ZED_FILE" "$ZED_ROW"'
+   ```
+
+3. The outer `'...'` is parsed by zsh as a single literal string, then
+   passed verbatim as the `-c` arg to bash. Bash then runs the pipeline —
+   echo emits the base64, `base64 --decode` produces the real script, and
+   `bash -s -- "$1" "$2"` reads it from stdin and runs it with the
+   positional args we wanted.
+4. The `$ZED_FILE` and `$ZED_ROW` references inside the double-quoted
+   sub-strings are still substituted by Zed (Zed's substitution layer is
+   correct — it's only the shell wrapping that's broken). So they arrive
+   as the actual file path and row number.
+
+Both the gRPC run task and the httpyac config-install task use this
+pattern. The script source-of-truth lives in `bin/grpcrun.sh` and
+`templates/httpyac.config.js`; `tasks.json` is regenerated from them via
+the inline node scripts in commit history (see commit messages for
+"Replace … with single-quote-wrapped base64").
+
+When upstream lands the fix for #53046, we can simplify back to plain
+multi-line scripts in `args[1]`.
+
 ## Reference reading
 
 - Zed extension docs: <https://zed.dev/docs/extensions/developing-extensions>
